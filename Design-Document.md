@@ -1,6 +1,6 @@
 This page documents the currently explored design for centralizing the effort of building, linking, and configurating the native stack for PSDK. More specifically the core target is cross-compiling static libraries to be linked together in a native single binary.
 
-This document contains proposals as well as unresolved questions. Feel free to challenge every idea.
+This document contains proposals as well as unresolved questions. Feel free to challenge
 
 > [!WARNING]
 > The content of this file is work-in-progress. If you wish to commment some decision please use the following template and/or notify it on discord
@@ -65,8 +65,8 @@ CMake is awful, the syntax is a nightmare, and examples on how to "badly" do som
 
 However it has become an industry standard. Most C/C++ library provide CMake support. And it provides all the functionality need for such a project:
 - Good multi-toolchain support with Toolchain files
-- FetchContent for including dependency source-tree in the super source-tree (when supported)
-- ExternalProject for configuring/building non-cmake compatible projects
+- `FetchContent` for including dependency source-tree in the super source-tree (when supported)
+- `ExternalProject` for configuring/building non-cmake compatible projects
 - `SET_DEPENDENCY_PROVIDER` to deal with version conflict of transitives dependencies
 
 The decision is therefore to use CMake for the super-build system.
@@ -162,11 +162,32 @@ An open question is how should the developer:
 2. Override the default behavior when needed
 
 ##### Default behavior
-A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value, and then call `FetchNativeDependency`. In the main CMakeLists you'd then have
+A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value internally, and then call `FetchNativeDependency`. It would look something like this:
+
+`CMakeLists.txt`
 ```cmake
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 
 include(deps/Foo)
+```
+
+`cmake/deps/Foo.cmake`
+```cmake
+if (ANDROID)
+  DeclareDefaultNativeDependency(Foo
+    MODE "sysroot"
+    SOURCE_URL "https://bar/foo.git"
+    SOURCE_TAG 0f90309409409530945054903
+  )
+else()
+  DeclareDefaultNativeDependency(Foo
+    MODE "tarball"
+    TARBALL_URL "https://bar/foo.tgz"
+    TARBALL_HASH "ABCD"
+  )
+endif()
+
+FetchNativeDependency(Foo)
 ```
 
 ##### How to override
@@ -183,7 +204,7 @@ Passing countless flags to CMake can be a hassle. CMake has JSON support, so we 
 > In CMake variables are sensible to the scope, so overriding from the super-build would override for every dependency below. This is intentional in the design.
 
 #### Dealing with duplicated dependency
-The "diamond problem" of dependency. In our tree we are dependent of both A & B, which are both dependent on C, but they default value on the commit we fetch are pinning two different version of C. Which one should be picked ?
+The "diamond problem" of dependency. In our tree we are dependent of both A & B, which are both dependent on C, but their default value on the commit we fetch are pinning two different version of C. Which one should be picked ?
 
 First, we cannot try to generate the same target (C) twice. This will cause an error. So we need a way to prevent that, a common idiom is simply to check if the target already exists:
 ```cmake
@@ -200,8 +221,95 @@ A proposal would be to try and detect if the default configuration is being over
 - If the configuration being used is the default, when defining the target we define a new set of CACHE variable to indicate which version was picked. Then if another dependency wants that same target, it can check if the default values matches or not. If not, it raises an error. **This however forces to bump all dependencies at once.**
 
 > [!NOTE]
+> Author: maxmarsc
 > We could try to go even further and force all dependencies to declare a version number, and use some semver logic to deduce which version to use. But this is a whole other topic, way more complicated, and definitely not P0
 
+### Forks vs. Patches
+Because we need to port many part of the stack to new platform, we need to adapt the code. There are several options:
+1. Contribute to the upstream repo
+2. Create a fork
+3. Store a series of patch
 
+For repositories that are owned by the project, options 1. and 2. are prefered. This makes it easier to track down the evolution, more suited to consequent changes if required, and easier to maintain.
 
+For repositories outside of the project, a series of patch is sometimes simpler to handle. However these should not "invade" the super-build repo, nor the repo of the dependency needing the outside dependency. Prefer writing an adaptative layer, that could live in the helper repo.
 
+#### How to gate code between platforms
+To gate code between platforms, the common practice is to use, with care and caution, `#if defined` primitives:
+```cpp
+#if defined(SWITCH)
+  // Switch stuff
+#elif defined(ANDROID)
+  // Android stuff
+#else
+  // Vanilla stuff
+#endif
+```
+
+If possible, focus on writing portable code instead of relying on these.
+
+### Having different toolchains
+The prefered way to cross-compile for a specific target should be to have the appropriate toolchain installed and a corresponding CMake Toolchain file, which defines all the required variable for you once and for all.
+
+You pass a Toolchain file to CMake at configure time:
+```bash
+cmake -B build -DCMAKE_TOOLCHAIN_FILE="DevkitA64Libnx.cmake" .
+```
+
+You should not rely on env variables such as `CC` / `CXX`, such are usually deprecated, and some projects have the nasty habit to either ignore it or override it for everyone.
+
+The toolchain file is needed at every level of the stack, we have two choices:
+1. Duplicate the file in every repo. Not very practical, and contradicts some of the earlier state goals, but these are "small" files, that are not meant to evolve on a regular basis.
+2. Put it in the "helper" repo. However the toolchain file needs to be accessible before calling CMake, so it would likely end-up being a submodule of each repo
+
+> [!NOTE]
+> Author: maxmarsc
+> I'd personnaly rather go with cloning the toolchain everywhere, but I'm fine with both
+
+## The actual structure
+Here is the organisation proposal
+
+```mermaid
+flowchart LR
+  subgraph Ruby ["Ruby <br> exposes target Ruby::ruby"]
+    switch-ruby
+    ruby-everywhere
+    ruby-desktop
+  end
+  subgraph SFML ["SFML <br> exposes targets sfml-graphics, sfml-system..."]
+    SFML-Desktop
+    SFML-opengl-es2
+  end
+  NativeStackBase["NativeStackBase <br> expose per-arch adaptive layers <br> expose cmake helpers"]
+  SFMLAudio["SFMLAudio-ruby"]
+  SFML --> |GLES only| NativeStackBase
+  Ruby --> NativeStackBase
+  SFMLAudio --> NativeStackBase
+  SFMLAudio --> Ruby
+  SFMLAudio --> SFML
+  LiteCGSS --> SFML
+  LiteCGSS --> NativeStackBase
+  LiteRGSS2 --> Ruby
+  LiteRGSS2 --> LiteCGSS
+  LiteRGSS2 --> NativeStackBase
+  tracy-ruby --> Ruby
+  Embedded-ruby-vm --> Ruby
+  NativeStackBuilder --> NativeStackBase
+  NativeStackBuilder --> Ruby
+  NativeStackBuilder --> LiteRGSS2
+  NativeStackBuilder --> SFMLAudio
+  NativeStackBuilder --> Embedded-ruby-vm
+  NativeStackBuilder --> tracy-ruby
+```
+
+### The `NativeStackBase` helper repo
+This repo would provide two important parts
+
+- Helpers functions for the native stack:
+  - A `DeclareDefaultNativeDependency(Foo ...)` call that defines the default values for the dependency, and checks for version conflict with previous default definitions
+  - A `FetchNativeDependency(Foo)` function that reads either the default values or override values and fetches the dependency accordingly
+- Adaptive layers for base dependencies (e.g. openAL, openGL)
+  - Default configuration values that can be overridden by the user
+  - structured per architecture
+    - `cmake/deps/android/openAL.cmake`
+    - `cmake/deps/switch/openAL.cmake`
