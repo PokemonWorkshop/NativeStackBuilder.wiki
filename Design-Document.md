@@ -269,6 +269,8 @@ The toolchain file is needed at every level of the stack, we have two choices:
 # The actual structure
 Here is the organisation proposal
 
+*Ruby and SFML are not repos of their own, just different repos defining the same targets*
+
 ```mermaid
 flowchart LR
   subgraph Ruby ["Ruby <br> exposes target Ruby::ruby"]
