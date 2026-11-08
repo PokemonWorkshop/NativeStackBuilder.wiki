@@ -1,6 +1,6 @@
 This page documents the currently explored design for centralizing the effort of building, linking, and configurating the native stack for PSDK. More specifically the core target is cross-compiling static libraries to be linked together in a native single binary.
 
-This document contains proposals as well as unresolved questions. Feel free to challenge
+This document contains proposals as well as unresolved questions. Feel free to challenge every idea.
 
 > [!WARNING]
 > The content of this file is work-in-progress. If you wish to commment some decision please use the following template and/or notify it on discord
