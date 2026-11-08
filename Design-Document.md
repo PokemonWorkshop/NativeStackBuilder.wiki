@@ -69,10 +69,139 @@ However it has become an industry standard. Most C/C++ library provide CMake sup
 - ExternalProject for configuring/building non-cmake compatible projects
 - `SET_DEPENDENCY_PROVIDER` to deal with version conflict of transitives dependencies
 
-The decision is therefore to use CMake for the super-build system
+The decision is therefore to use CMake for the super-build system.
 
 > [!IMPORTANT]
 > This means every project-owned native dependency in the stack will require some degree of CMake configuration. Rakefile can call the CMake code by itself to provide backward Rake compatibility
+
+### Shared logic
+In order to avoid method discrepancy and repeting ourselves, we might want to declare some helper in a another base repository, that can be included from any repo in the stack. This would be a separate repo from the super-build, which only define basic blocks, cmake helpers, macro and functions.
+
+### How to technically fetch and use a dependency
+Either in the super-build repo or in the dependencies repo, we should declare dependencies the same way.
+
+CMake supports different ways of declaring dependencies:
+- `find_package`
+- git submodule + `add_subdirectory`
+- `FetchContent`
+- `ExternalProject` + `IMPORTED` library
+
+We want our dependencies to be declared as cmake "targets". These are objects with properties (flags, standard, include path, archive location, link dependencies...).
+These properties propagates and solve the A -> B -> C problem where A needs to know that B needs C. If these are properly configured targets, there is no need for such plumbing.
+
+#### Build from source
+In order to:
+- build from source
+- have properly configured CMake targets
+
+##### When the source has CMake support
+We want to use `FetchContent` for that. It internally clones the repo and add it to the source tree with `add_subdirectory`. Therefore the newly defined targets are available in the source tree, and they can share their dependency as well (transitives dependencies).
+
+In the case of an internally managed repo, it is the responsibility of the repo to be compatible with FetchContent.
+
+##### When the source does not have CMake support
+We have to use `ExternalProject` to build the library, then we can create an "imported" target with `add_library(Foo IMPORTED ...)`.
+
+If the repo is internally managed, this should be done in the repo itself, exposing a `CMakeLists.txt` that can then be included with `FetchContent` in order to be transparent for the users
+
+If the repo is externally managed, we need an adaptative layer. This should be done in a repo that any dependency in the stack must be able to include in order to have a single source-of-truth.
+
+#### Link from precompiled toolchain/system lib
+In this case, the library is already compiled and present on your machine. You "just" need the plumbing to find the files and make them into CMake targets.
+
+If the lib is already configured for CMake, it should come with a `lib/cmake/Foo/FooConfig.cmake` file, allowing to use `find_package` on it and exporting the library as a target.
+
+If the lib doesn't already ships with a CMake configuration, we need to write an adaptative layer ourselves. This should be done in a repo that any dependency in the stack must be able to include in order to have a single source-of-truth. (If it were to be done in the super-build repo, we would have cyclic dependency).
+
+#### Link from precompiled downloaded lib
+This case should mostly concerns internally managed dependency, such as ruby, that we want to avoid rebuilding from source all the time.
+
+For these, we should configure these repo to make sure to ship a `FooConfig.cmake`
+
+In the event of a precompiled library to download that does not ship with a CMake config, we could need to write an adaptative layer using `add_library(Foo IMPORTED ...)`.
+
+### How to actually declare a dependency
+We cannot rely on a single one of these technics, because they serve different purpose.
+
+Using cache variables, we can switch between different behavior:
+
+```cmake
+if(SB_MODE_Foo STREQUAL "source")
+  # build from source
+  # configured with
+  # - SB_SOURCE_URL_Foo  # contains the url of the repo
+  # - SB_SOURCE_TAG_Foo  # contains the commit hash/branch/tag
+elseif(SB_MODE_Foo STREQUAL "sysroot")
+  # use precompiled system/sysroot library
+  # This should have been preconfigured on a base repo
+elseif(SM_MODE_Foo STREQUAL "tarball")
+  # download from source, expect a compiled lib with a CMake config
+  # configured with
+  # - SB_TARBALL_URL_Foo    # contains the url of the tarball
+  # - SB_TARBALL_HASH_Foo   # contains the hash for integrity
+endif()
+```
+
+This would likely be defined in a shared cmake function/macro that is to be included in every repo of the stack that we own.
+
+<!--As an example, in LiteCGSS `CMakeLists.txt` we could then do:
+```cmake
+DeclareNativeDependency(SFML)  # custom helper, internally reads the SB_MODE_SFML value to know how to deal with it
+```-->
+
+#### How to configure
+With the above CMake variables we can already control how every dependency should be included.
+
+`SB_MODE_Foo` controls how `Foo` is to be fetched, and then a helper function actually fetch it accordingly:
+```cmake
+FetchNativeDependency(Foo)  # Reads SB_MODE_Foo
+```
+
+An open question is how should the developer:
+1. Define the default behavior
+2. Override the default behavior when needed
+
+##### Default behavior
+A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value, and then call `FetchNativeDependency`. In the main CMakeLists you'd then have
+```cmake
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
+
+include(deps/Foo)
+```
+
+##### How to override
+In `cmake/deps/Foo.cmake` the code should only define `*_Foo` variables if not already defined. Such as if the developer declares manually, these would override the default behavior.
+
+This can be done in pure CMake fashion at configure time:
+```
+cmake -B build -DSB_MODE_Foo="tarball" -DSB_TARBALL_URL_Foo="https://bar/foo.tgz" -DSB_TARBALL_HASH_Foo="ABCD"
+```
+
+Passing countless flags to CMake can be a hassle. CMake has JSON support, so we could consider looking for a `dependency_override.json` file and override the variables from this file. This is likely a P1 though
+
+> [!IMPORTANT]
+> In CMake variables are sensible to the scope, so overriding from the super-build would override for every dependency below. This is intentional in the design.
+
+#### Dealing with duplicated dependency
+The "diamond problem" of dependency. In our tree we are dependent of both A & B, which are both dependent on C, but they default value on the commit we fetch are pinning two different version of C. Which one should be picked ?
+
+First, we cannot try to generate the same target (C) twice. This will cause an error. So we need a way to prevent that, a common idiom is simply to check if the target already exists:
+```cmake
+if (NOT TARGET Foo)
+  FetchNativeDependency(Foo)
+endif()
+```
+
+But it then creates an order-issue: whatever dependency is load first defines which version of C is used. If the second one uses a incompatible version, it can become a bug hard to catch.
+This is a very common issue with C/C++ dependencies trees, since the language does not comes with proper dependency management.
+
+A proposal would be to try and detect if the default configuration is being overriden, then
+- If the configuration is overriden, it overrides all configuration of C anyway, so no mismatch possible. It's the developer responsibility to check if its compatible when overriding.
+- If the configuration being used is the default, when defining the target we define a new set of CACHE variable to indicate which version was picked. Then if another dependency wants that same target, it can check if the default values matches or not. If not, it raises an error. **This however forces to bump all dependencies at once.**
+
+> [!NOTE]
+> We could try to go even further and force all dependencies to declare a version number, and use some semver logic to deduce which version to use. But this is a whole other topic, way more complicated, and definitely not P0
+
 
 
 
