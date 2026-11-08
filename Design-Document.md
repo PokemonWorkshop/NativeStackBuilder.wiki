@@ -11,10 +11,10 @@ This document contains proposals as well as unresolved questions. Feel free to c
 
 ```
 
-## The needs
+# The needs
 Needs are sorted by priority: P0 is mandatory, PN+1 is less important than PN, all PN must be completed before making sure PN+1 are to be completed
 
-### P0 Avoid knowledge duplication
+## P0 Avoid knowledge duplication
 C/C++ buid systems are notoriously bad. To configure, compile, link, bridge, download or use a specific library, especially when cross-compiling you might need some custom configuration
 - C/C++ standard
 - compilation & link flags
@@ -26,12 +26,12 @@ This is hard to maintain, even for experienced developers. If spread around mult
 
 All the custom logic should, as much a possible, be centralised in the appropriate place and documented.
 
-### P0 Avoid method discrepancy
+## P0 Avoid method discrepancy
 CMake is considered for this project (see below). As C++ it comes with the issue that there are a dozens way to do the same thing, and a lot of legacy code uses old deprecated idioms.
 
 In order for the design to work and to be maintainable by most people, the idioms that are to be repeated are to be tested and most importantly documented in this space.
 
-### P0 Compiling from source
+## P0 Compiling from source
 We must be able to build dependencies from source, when applicable.
 If some low-level dependencies are direclty provided by the toolchain (ex: OpenAL for switch), we must not impose to compile from sources either.
 
@@ -42,14 +42,14 @@ Building from sources is helpful for:
 
 The source (upstream/fork) and version (commit hash/tag/branch) of each source should be easily overridable by the user, wherever in the stack (IE: from the top-repo as from LiteRGSS2 we must be able to override LiteCGSS source the same way).
 
-### P0 Using precompiled libraries
+## P0 Using precompiled libraries
 Because some dependencies are provided precompiled by the toolchain, and some dependencies are really long to build (hurting the iteration speed), we must be able to use some dependencies from precompiled library.
 
 Both usecase must be supported:
 - Using a locally installed (from toolchain or system) lib
 - Downloading this lib from an URL (likely built from CI)
 
-### P0 Require minimal configuration
+## P0 Require minimal configuration
 The repo should requiring minimal configuration besides:
 - CMake
 - The appropriate toolchain
@@ -57,10 +57,10 @@ The repo should requiring minimal configuration besides:
 
 All of these should be documented clearly.
 
-## Design proposal
+# Design proposal
 This section state the proposals for the implementation. They should states the reasons, considerations and possible pitfalls as well as leftover questions
 
-### CMake
+## CMake
 CMake is awful, the syntax is a nightmare, and examples on how to "badly" do something are to be found everywhere.
 
 However it has become an industry standard. Most C/C++ library provide CMake support. And it provides all the functionality need for such a project:
@@ -74,10 +74,10 @@ The decision is therefore to use CMake for the super-build system.
 > [!IMPORTANT]
 > This means every project-owned native dependency in the stack will require some degree of CMake configuration. Rakefile can call the CMake code by itself to provide backward Rake compatibility
 
-### Shared logic
+## Shared logic
 In order to avoid method discrepancy and repeting ourselves, we might want to declare some helper in a another base repository, that can be included from any repo in the stack. This would be a separate repo from the super-build, which only define basic blocks, cmake helpers, macro and functions.
 
-### How to technically fetch and use a dependency
+## How to technically fetch and use a dependency
 Either in the super-build repo or in the dependencies repo, we should declare dependencies the same way.
 
 CMake supports different ways of declaring dependencies:
@@ -89,38 +89,38 @@ CMake supports different ways of declaring dependencies:
 We want our dependencies to be declared as cmake "targets". These are objects with properties (flags, standard, include path, archive location, link dependencies...).
 These properties propagates and solve the A -> B -> C problem where A needs to know that B needs C. If these are properly configured targets, there is no need for such plumbing.
 
-#### Build from source
+### Build from source
 In order to:
 - build from source
 - have properly configured CMake targets
 
-##### When the source has CMake support
+#### When the source has CMake support
 We want to use `FetchContent` for that. It internally clones the repo and add it to the source tree with `add_subdirectory`. Therefore the newly defined targets are available in the source tree, and they can share their dependency as well (transitives dependencies).
 
 In the case of an internally managed repo, it is the responsibility of the repo to be compatible with FetchContent.
 
-##### When the source does not have CMake support
+#### When the source does not have CMake support
 We have to use `ExternalProject` to build the library, then we can create an "imported" target with `add_library(Foo IMPORTED ...)`.
 
 If the repo is internally managed, this should be done in the repo itself, exposing a `CMakeLists.txt` that can then be included with `FetchContent` in order to be transparent for the users
 
 If the repo is externally managed, we need an adaptative layer. This should be done in a repo that any dependency in the stack must be able to include in order to have a single source-of-truth.
 
-#### Link from precompiled toolchain/system lib
+### Link from precompiled toolchain/system lib
 In this case, the library is already compiled and present on your machine. You "just" need the plumbing to find the files and make them into CMake targets.
 
 If the lib is already configured for CMake, it should come with a `lib/cmake/Foo/FooConfig.cmake` file, allowing to use `find_package` on it and exporting the library as a target.
 
 If the lib doesn't already ships with a CMake configuration, we need to write an adaptative layer ourselves. This should be done in a repo that any dependency in the stack must be able to include in order to have a single source-of-truth. (If it were to be done in the super-build repo, we would have cyclic dependency).
 
-#### Link from precompiled downloaded lib
+### Link from precompiled downloaded lib
 This case should mostly concerns internally managed dependency, such as ruby, that we want to avoid rebuilding from source all the time.
 
 For these, we should configure these repo to make sure to ship a `FooConfig.cmake`
 
 In the event of a precompiled library to download that does not ship with a CMake config, we could need to write an adaptative layer using `add_library(Foo IMPORTED ...)`.
 
-### How to actually declare a dependency
+## How to actually declare a dependency
 We cannot rely on a single one of these technics, because they serve different purpose.
 
 Using cache variables, we can switch between different behavior:
@@ -149,7 +149,7 @@ This would likely be defined in a shared cmake function/macro that is to be incl
 DeclareNativeDependency(SFML)  # custom helper, internally reads the SB_MODE_SFML value to know how to deal with it
 ```-->
 
-#### How to configure
+### How to configure
 With the above CMake variables we can already control how every dependency should be included.
 
 `SB_MODE_Foo` controls how `Foo` is to be fetched, and then a helper function actually fetch it accordingly:
@@ -161,7 +161,7 @@ An open question is how should the developer:
 1. Define the default behavior
 2. Override the default behavior when needed
 
-##### Default behavior
+#### Default behavior
 A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value internally, and then call `FetchNativeDependency`. It would look something like this:
 
 `CMakeLists.txt`
@@ -190,7 +190,7 @@ endif()
 FetchNativeDependency(Foo)
 ```
 
-##### How to override
+#### How to override
 In `cmake/deps/Foo.cmake` the code should only define `*_Foo` variables if not already defined. Such as if the developer declares manually, these would override the default behavior.
 
 This can be done in pure CMake fashion at configure time:
@@ -203,7 +203,7 @@ Passing countless flags to CMake can be a hassle. CMake has JSON support, so we 
 > [!IMPORTANT]
 > In CMake variables are sensible to the scope, so overriding from the super-build would override for every dependency below. This is intentional in the design.
 
-#### Dealing with duplicated dependency
+### Dealing with duplicated dependency
 The "diamond problem" of dependency. In our tree we are dependent of both A & B, which are both dependent on C, but their default value on the commit we fetch are pinning two different version of C. Which one should be picked ?
 
 First, we cannot try to generate the same target (C) twice. This will cause an error. So we need a way to prevent that, a common idiom is simply to check if the target already exists:
@@ -224,7 +224,7 @@ A proposal would be to try and detect if the default configuration is being over
 > Author: maxmarsc
 > We could try to go even further and force all dependencies to declare a version number, and use some semver logic to deduce which version to use. But this is a whole other topic, way more complicated, and definitely not P0
 
-### Forks vs. Patches
+## Forks vs. Patches
 Because we need to port many part of the stack to new platform, we need to adapt the code. There are several options:
 1. Contribute to the upstream repo
 2. Create a fork
@@ -234,7 +234,7 @@ For repositories that are owned by the project, options 1. and 2. are prefered. 
 
 For repositories outside of the project, a series of patch is sometimes simpler to handle. However these should not "invade" the super-build repo, nor the repo of the dependency needing the outside dependency. Prefer writing an adaptative layer, that could live in the helper repo.
 
-#### How to gate code between platforms
+### How to gate code between platforms
 To gate code between platforms, the common practice is to use, with care and caution, `#if defined` primitives:
 ```cpp
 #if defined(SWITCH)
@@ -248,7 +248,7 @@ To gate code between platforms, the common practice is to use, with care and cau
 
 If possible, focus on writing portable code instead of relying on these.
 
-### Having different toolchains
+## Having different toolchains
 The prefered way to cross-compile for a specific target should be to have the appropriate toolchain installed and a corresponding CMake Toolchain file, which defines all the required variable for you once and for all.
 
 You pass a Toolchain file to CMake at configure time:
@@ -266,7 +266,7 @@ The toolchain file is needed at every level of the stack, we have two choices:
 > Author: maxmarsc
 > I'd personnaly rather go with cloning the toolchain everywhere, but I'm fine with both
 
-## The actual structure
+# The actual structure
 Here is the organisation proposal
 
 ```mermaid
@@ -302,7 +302,7 @@ flowchart LR
   NativeStackBuilder --> tracy-ruby
 ```
 
-### The `NativeStackBase` helper repo
+## The `NativeStackBase` helper repo
 This repo would provide two important parts
 
 - Helpers functions for the native stack:
@@ -313,3 +313,5 @@ This repo would provide two important parts
   - structured per architecture
     - `cmake/deps/android/openAL.cmake`
     - `cmake/deps/switch/openAL.cmake`
+
+TODO: what to do in other repos
