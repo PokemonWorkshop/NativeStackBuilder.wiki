@@ -57,6 +57,44 @@ The repo should requiring minimal configuration besides:
 
 All of these should be documented clearly.
 
+## P0 Keep Rake workflow available
+Until now, most users of the project would build the native dependences using Rake.
+
+Although all repos must transition to proper CMake support, there should be Rake support
+that should call the underlying CMake configuration.
+
+The way Rake calls & configure CMake, as well as the way it transitively enable
+CMake configuration should unified and documented
+
+## P1 Package all shared libraries
+The super-build should allow an user to build all the shared libraries for desktop,
+and make them all available easily in a single folder.
+
+> [!NOTE] All platforms might not all have the same priority. Maybe Windows & Linux are P1
+> but MacOS is P2 ?
+
+## P2 Merge LiteCGSS and LiteRGSS2 repositories
+LiteCGSS has historically been in a separate repository in case some outside users
+would like to use it for something else than LiteRGSS2.
+
+In practice this is not really the case, and it results in having two repositories
+to handle although LiteRGSS2 is merely a ruby binding on top of LiteCGSS.
+
+These two libraries could be merged into a single repository.
+
+## P3 Merge all ruby implementation under the same repository
+We currently have three sources for the MRI.
+- `ruby-for-android`: Android/iOS (/MacOS ?)
+- `ruby`: vanilla linux/windows
+- `switch-ruby`: switch port
+
+Ideally it would be interesting to merge these if possible.
+
+> [!IMPORTANT]
+> This might represent a somewhat significant challenge to get right and maintain as the switch port contains
+> lots of patch for the source code, which will require some rebase and refacto work
+> whenever the ruby version is bumped.
+
 # Design proposal
 This section state the proposals for the implementation. They should states the reasons, considerations and possible pitfalls as well as leftover questions
 
@@ -144,11 +182,6 @@ endif()
 
 This would likely be defined in a shared cmake function/macro that is to be included in every repo of the stack that we own.
 
-<!--As an example, in LiteCGSS `CMakeLists.txt` we could then do:
-```cmake
-DeclareNativeDependency(SFML)  # custom helper, internally reads the SB_MODE_SFML value to know how to deal with it
-```-->
-
 ### How to configure
 With the above CMake variables we can already control how every dependency should be included.
 
@@ -175,7 +208,7 @@ include(deps/Foo)
 ```cmake
 if (ANDROID)
   DeclareDefaultNativeDependency(Foo
-    MODE "sysroot"
+    MODE "source"
     SOURCE_URL "https://bar/foo.git"
     SOURCE_TAG 0f90309409409530945054903
   )
@@ -266,11 +299,10 @@ The toolchain file is needed at every level of the stack, we have two choices:
 > Author: maxmarsc
 > I'd personnaly rather go with cloning the toolchain everywhere, but I'm fine with both
 
-# The actual structure
-Here is the organisation proposal
+# The technical spec & structure
+Here is the organisation proposal for P0 (before merging any repo)
 
 *Ruby and SFML are not repos of their own, just different repos defining the same targets*
-
 ```mermaid
 flowchart LR
   subgraph Ruby ["Ruby <br> exposes target Ruby::ruby"]
@@ -304,6 +336,63 @@ flowchart LR
   NativeStackBuilder --> tracy-ruby
 ```
 
+## CMake
+All projets should require CMake >= 3.28
+
+### Styling & formating
+All project should use [`cmake-format`](https://github.com/cheshirekow/cmake_format) to automatically format their cmake files to
+provide style consistency. They should provide basic instructions on how to install
+`cmake-format`/`cmake-lang`.
+
+Ideally they should refer to a unified wiki page on how to install, use and configure,
+including the IDE support.
+
+The following configuration is suggested, it is opened to suggestions.
+
+`.cmake-format.py`
+```py
+with section("format"):
+    # If an argument group contains more than this many sub-groups (parg or kwarg
+    # groups) then force it to a vertical layout.
+    max_subgroups_hwrap = 2
+
+    # If a positional argument group contains more than this many arguments, then
+    # force it to a vertical layout.
+    max_pargs_hwrap = 4
+
+    # If a statement is wrapped to more than one line, than dangle the closing
+    # parenthesis on its own line.
+    dangle_parens = True
+
+    # A list of command names which should always be wrapped
+    always_wrap = [
+        "target_compile_definitions",
+        "target_compile_options",
+        "target_link_libraries",
+        "target_link_directories",
+        "target_include_directories",
+        "set_target_properties",
+        "add_library",
+        "add_executable",
+        "ExternalProject_Add",
+    ]
+```
+
+**Every repo must contains this configuration file and styling might be enforced in CI checks.**
+
+### Hygiene
+A guide should be written for non-regular CMake users. It should contains two categories
+1. Basics on modern CMake usage guide and hygiene recommendations
+2. Specifics to the project: which helpers to use, when, how. When to use FetchContent vs ExternalProject...
+
+These guides should be easily available to both users and agents through the README of each project
+
+> [!IMPORTANT]
+> Wiki pages are good candidates for such pages, but we should make sure agents can access these
+
+*Several parts of this document might end up in these guides*
+
+
 ## The `NativeStackBase` helper repo
 This repo would provide two important parts
 
@@ -311,9 +400,127 @@ This repo would provide two important parts
   - A `DeclareDefaultNativeDependency(Foo ...)` call that defines the default values for the dependency, and checks for version conflict with previous default definitions
   - A `FetchNativeDependency(Foo)` function that reads either the default values or override values and fetches the dependency accordingly
 - Adaptive layers for base dependencies (e.g. openAL, openGL)
-  - Default configuration values that can be overridden by the user
-  - structured per architecture
-    - `cmake/deps/android/openAL.cmake`
-    - `cmake/deps/switch/openAL.cmake`
+  - Default configuration values (that can be overridden by the user if needed)
+    - `cmake/deps/base/openAL.cmake`: for dependency shared by all archs
+    - `cmake/deps/base/switch/libnx.cmake`: for dependencies restricted to a specific arch
+  - `find_package` custom modules for the above sysroot default base dependencies
+    - `cmake/modules/switch/FindGLES.cmake`
+    - `cmake/modules/android/FindGLES.cmake`
+    - Possibly unified `cmake/modules/FindGLES.cmake` module for multiple platforms if the implementation is compatible ?
 
-TODO: what to do in other repos
+> [!IMPORTANT]
+> It is important to respect a different layout for dependencies coming from the
+> base/repo (`cmake/deps/base/foo.cmake` / `cmake/deps/bar.cmake`). This way
+> the reader can easily understand if the dependency declaration is handled by
+> the base repo or the project repo.
+
+### How to use
+Any other CMake repo should access these helpers by a `FetchContent` command
+
+```cmake
+# ########################################################################
+# NativeStackBase - helpers and base dependencies
+# ########################################################################
+include(FetchContent)
+FetchContent_Declare(
+  NativeStackBase
+  GIT_REPOSITORY https://github.com/PokemonWorkshop/NativeStackBase.git
+  # at least during development, targeting main until stable
+  GIT_TAG main
+  GIT_SHALLOW ON
+)
+FetchContent_MakeAvailable(NativeStackBase)
+```
+
+*See the following section on how to actually declare dependencies*
+
+## Dependency management
+Context: `Foo` depends on `Bar` which depends on `Baz`
+
+### Declaration
+#### Base dependency
+When the dependency is defined in the `NativeStackBase` repo, the project must simply
+include the base repo cmake module:
+
+```cmake
+# Base repo already adding its folder to the CMAKE_MODULE_PATH
+include(deps/base/Bar)
+```
+
+If some dependency is only require on some architecture, it must include them conditionnaly
+```cmake
+if(ANDROID)
+  include(deps/base/android/Bar)
+endif()
+```
+
+#### Regular dependency
+`Foo` must have a `cmake/deps/Bar.cmake` module which states the source of the dependency.
+
+`cmake/deps/Bar.cmake`
+```cmake
+if (ANDROID)
+  DeclareDefaultNativeDependency(Bar
+    MODE "sysroot"
+  )
+elif(SWITCH)
+  DeclareDefaultNativeDependency(Bar
+    MODE "source"
+    SOURCE_URL "https://pouet/bar.git"
+    SOURCE_TAG 0f90309409409530945054903
+  )
+else()
+  DeclareDefaultNativeDependency(Bar
+    MODE "tarball"
+    TARBALL_URL "https://pouet/bar.tgz"
+    TARBALL_HASH "ABCD"
+  )
+endif()
+
+FetchNativeDependency(Bar)
+```
+
+In its root `CMakeLists.txt` it must first tell where to find the modules, and then
+include it:
+
+`CMakeLists.txt`
+```cmake
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
+include(deps/Bar)
+```
+
+### Usage
+In the file where `Foo` is defined, it should link the required targets defined in `Bar` using `target_link_libraries`:
+
+```cmake
+target_link_libraries(Foo PRIVATE Bar::bar1 Bar::bar2)
+```
+
+> [!NOTE]
+> This is how you get proper dependency transitivity with CMake targets. If `Bar` itself is properly configured
+> with its dependencies, `Foo` will automatically link them as well.
+
+### Targets conventions
+A common idiom when defining CMake targets (library/binaries), is to expose these
+from a namespace, which helps understand where there were defined. Even if the project
+defines a single target.
+
+The following naming pattern should be followed: `<Project>::<Library>`
+
+*ex: in LiteCGSS's repo*
+```cmake
+add_library(LiteCGSS::LiteCGSS_engine ALIAS LiteCGSS_engine)
+```
+
+A repository should always clearly states in its README which targets it defines so that
+users does not have to dig through the build system files.
+
+## The `NativeStackBuilder` repo
+
+> [!NOTE]
+> TODO: explain the main repo simple skeleton
+
+## P1 Relocatable install configuration
+
+> [!NOTE]
+> TODO: how to configure relocatable installs for all owned projects and how to make sure base dependencies correctly configures their install as well
