@@ -70,7 +70,8 @@ CMake configuration should unified and documented
 The super-build should allow an user to build all the shared libraries for desktop,
 and make them all available easily in a single folder.
 
-> [!NOTE] All platforms might not all have the same priority. Maybe Windows & Linux are P1
+> [!NOTE] 
+> All platforms might not all have the same priority. Maybe Windows & Linux are P1
 > but MacOS is P2 ?
 
 ## P2 Merge LiteCGSS and LiteRGSS2 repositories
