@@ -1,6 +1,6 @@
 This page documents the currently explored design for centralizing the effort of building, linking, and configurating the native stack for PSDK. More specifically the core target is cross-compiling static libraries to be linked together in a native single binary.
 
-This document contains proposals as well as unresolved questions. Feel free to challenge
+This document contains proposals as well as unresolved questions. Feel free to challenge anything
 
 > [!WARNING]
 > The content of this file is work-in-progress. If you wish to commment some decision please use the following template and/or notify it on discord
@@ -70,8 +70,7 @@ CMake configuration should unified and documented
 The super-build should allow an user to build all the shared libraries for desktop,
 and make them all available easily in a single folder.
 
-> [!NOTE] 
-> All platforms might not all have the same priority. Maybe Windows & Linux are P1
+> [!NOTE] All platforms might not all have the same priority. Maybe Windows & Linux are P1
 > but MacOS is P2 ?
 
 ## P2 Merge LiteCGSS and LiteRGSS2 repositories
@@ -106,7 +105,6 @@ However it has become an industry standard. Most C/C++ library provide CMake sup
 - Good multi-toolchain support with Toolchain files
 - `FetchContent` for including dependency source-tree in the super source-tree (when supported)
 - `ExternalProject` for configuring/building non-cmake compatible projects
-- `SET_DEPENDENCY_PROVIDER` to deal with version conflict of transitives dependencies
 
 The decision is therefore to use CMake for the super-build system.
 
@@ -162,41 +160,42 @@ In the event of a precompiled library to download that does not ship with a CMak
 ## How to actually declare a dependency
 We cannot rely on a single one of these technics, because they serve different purpose.
 
-Using cache variables, we can switch between different behavior:
+Using internal ENV variables, we can switch between different behavior:
 
 ```cmake
-if(SB_MODE_Foo STREQUAL "source")
+if(ENV{_ND_Foo_MODE} STREQUAL "source")
   # build from source
-  # configured with
-  # - SB_SOURCE_URL_Foo  # contains the url of the repo
-  # - SB_SOURCE_TAG_Foo  # contains the commit hash/branch/tag
-elseif(SB_MODE_Foo STREQUAL "sysroot")
+  # configured internally with
+  # - _ND_Foo_SOURCE_URL  # contains the url of the repo
+  # - _ND_Foo_SOURCE_TAG  # contains the commit hash/branch/tag
+elseif(ENV{_ND_Foo_MODE} STREQUAL "sysroot")
   # use precompiled system/sysroot library
   # This should have been preconfigured on a base repo
-elseif(SM_MODE_Foo STREQUAL "tarball")
+elseif(ENV{_ND_Foo_MODE} STREQUAL "tarball")
   # download from source, expect a compiled lib with a CMake config
-  # configured with
-  # - SB_TARBALL_URL_Foo    # contains the url of the tarball
-  # - SB_TARBALL_HASH_Foo   # contains the hash for integrity
+  # configured internally with
+  # - _ND_Foo_TARBALL_URL    # contains the url of the tarball
+  # - _ND_Foo_TARBALL_HASH   # contains the hash for integrity
+elseif(ENV{_ND_Foo_MODE} STREQUAL "cmake_adapter")
+  # Call a custom adapter script to expose the targets to the CMake tree
+  # configured internally with
+  # - _ND_Foo_SCRIPT          # points to the custom script to call
 endif()
 ```
 
 This would likely be defined in a shared cmake function/macro that is to be included in every repo of the stack that we own.
 
+> [!NOTE]
+> Why internal ENV variables ? Unlike regular variables these have no scope, so it allows any dependency declaration
+> to check if it is actually a redeclaration. And unlike CACHE variables, these does not persists between each configuration.
+
 ### How to configure
 With the above CMake variables we can already control how every dependency should be included.
 
-`SB_MODE_Foo` controls how `Foo` is to be fetched, and then a helper function actually fetch it accordingly:
-```cmake
-FetchNativeDependency(Foo)  # Reads SB_MODE_Foo
-```
-
-An open question is how should the developer:
-1. Define the default behavior
-2. Override the default behavior when needed
+The following section explores the default vs override behavior
 
 #### Default behavior
-A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value internally, and then call `FetchNativeDependency`. It would look something like this:
+A common cmake idiom is to have a `cmake/deps/Foo.cmake` which defines the default value internally. It would look something like this:
 
 `CMakeLists.txt`
 ```cmake
@@ -208,20 +207,18 @@ include(deps/Foo)
 `cmake/deps/Foo.cmake`
 ```cmake
 if (ANDROID)
-  DeclareDefaultNativeDependency(Foo
+  declare_default_native_dependency(Foo
     MODE "source"
     SOURCE_URL "https://bar/foo.git"
     SOURCE_TAG 0f90309409409530945054903
   )
 else()
-  DeclareDefaultNativeDependency(Foo
+  declare_default_native_dependency(Foo
     MODE "tarball"
     TARBALL_URL "https://bar/foo.tgz"
-    TARBALL_HASH "ABCD"
+    TARBALL_HASH "MD5=ABCD"
   )
 endif()
-
-FetchNativeDependency(Foo)
 ```
 
 #### How to override
@@ -229,28 +226,32 @@ In `cmake/deps/Foo.cmake` the code should only define `*_Foo` variables if not a
 
 This can be done in pure CMake fashion at configure time:
 ```
-cmake -B build -DSB_MODE_Foo="tarball" -DSB_TARBALL_URL_Foo="https://bar/foo.tgz" -DSB_TARBALL_HASH_Foo="ABCD"
+cmake -B build -DND_OVERRIDE_MODE_Foo="tarball" -DND_OVERRIDE_TARBALL_URL_Foo="https://bar/foo.tgz" -DND_OVERRIDE_TARBALL_HASH_Foo="ABCD"
 ```
 
-Passing countless flags to CMake can be a hassle. CMake has JSON support, so we could consider looking for a `dependency_override.json` file and override the variables from this file. This is likely a P1 though
+But it should also be possible to just edit the main `CMakeLists.txt` to add a manual override with a helper function that does the equivalent:
+```cmake
+# Beware, this must be called before any default definition
+declare_override_native_dependency(Foo
+  MODE source
+  SOURCE_URL "https://bar/foo.git"
+  SOURCE_TAG de2e1034711e668834b8850cf85afb5693727653
+)
+```
 
 > [!IMPORTANT]
-> In CMake variables are sensible to the scope, so overriding from the super-build would override for every dependency below. This is intentional in the design.
+> Overriding how a dependency is provided from the super-build would override for every repo in the tree below. This is intentional in the design.
+
+Passing countless flags to CMake can be a hassle. CMake has JSON support, so we could consider looking for a `dependency_override.json` file and override the variables from this file. This is likely a P1 though
 
 ### Dealing with duplicated dependency
 The "diamond problem" of dependency. In our tree we are dependent of both A & B, which are both dependent on C, but their default value on the commit we fetch are pinning two different version of C. Which one should be picked ?
 
-First, we cannot try to generate the same target (C) twice. This will cause an error. So we need a way to prevent that, a common idiom is simply to check if the target already exists:
-```cmake
-if (NOT TARGET Foo)
-  FetchNativeDependency(Foo)
-endif()
-```
+> [!NOTE]
+> A pattern you might find in many CMake repo is to rely on existing target detection. But this create an order-issue, where whoever defined the target first wins.
+> It makes it really hard to detect version mismatch, so we should not use this approach
 
-But it then creates an order-issue: whatever dependency is load first defines which version of C is used. If the second one uses a incompatible version, it can become a bug hard to catch.
-This is a very common issue with C/C++ dependencies trees, since the language does not comes with proper dependency management.
-
-A proposal would be to try and detect if the default configuration is being overriden, then
+The idea would be to try and detect if the default configuration is being overriden, through custom ENV & CACHE variables, then
 - If the configuration is overriden, it overrides all configuration of C anyway, so no mismatch possible. It's the developer responsibility to check if its compatible when overriding.
 - If the configuration being used is the default, when defining the target we define a new set of CACHE variable to indicate which version was picked. Then if another dependency wants that same target, it can check if the default values matches or not. If not, it raises an error. **This however forces to bump all dependencies at once.**
 
@@ -342,44 +343,12 @@ All projets should require CMake >= 3.28
 
 ### Styling & formating
 All project should use [`cmake-format`](https://github.com/cheshirekow/cmake_format) to automatically format their cmake files to
-provide style consistency. They should provide basic instructions on how to install
-`cmake-format`/`cmake-lang`.
+provide style consistency.
 
 Ideally they should refer to a unified wiki page on how to install, use and configure,
 including the IDE support.
 
-The following configuration is suggested, it is opened to suggestions.
-
-`.cmake-format.py`
-```py
-with section("format"):
-    # If an argument group contains more than this many sub-groups (parg or kwarg
-    # groups) then force it to a vertical layout.
-    max_subgroups_hwrap = 2
-
-    # If a positional argument group contains more than this many arguments, then
-    # force it to a vertical layout.
-    max_pargs_hwrap = 4
-
-    # If a statement is wrapped to more than one line, than dangle the closing
-    # parenthesis on its own line.
-    dangle_parens = True
-
-    # A list of command names which should always be wrapped
-    always_wrap = [
-        "target_compile_definitions",
-        "target_compile_options",
-        "target_link_libraries",
-        "target_link_directories",
-        "target_include_directories",
-        "set_target_properties",
-        "add_library",
-        "add_executable",
-        "ExternalProject_Add",
-    ]
-```
-
-**Every repo must contains this configuration file and styling might be enforced in CI checks.**
+A `.cmake-format.py` configuration file for `cmake-format` is also to be provided, with possible CI check enforcement
 
 ### Hygiene
 A guide should be written for non-regular CMake users. It should contains two categories
@@ -397,10 +366,11 @@ These guides should be easily available to both users and agents through the REA
 ## The `NativeStackBase` helper repo
 This repo would provide two important parts
 
-- Helpers functions for the native stack:
-  - A `DeclareDefaultNativeDependency(Foo ...)` call that defines the default values for the dependency, and checks for version conflict with previous default definitions
-  - A `FetchNativeDependency(Foo)` function that reads either the default values or override values and fetches the dependency accordingly
-- Adaptive layers for base dependencies (e.g. openAL, openGL)
+- Helpers functions:
+  - A `declare_default_native_dependency(Foo ...)` function that defines the default values for the dependency, and checks for version conflict with previous default definitions
+  - A `declare_override_native_dependency(Foo ...)` function that defines an override for any dependency.
+  - Internal helpers functions (ex: for the CMake adapters)
+- Configuration for base dependencies (e.g. openAL, openGL)
   - Default configuration values (that can be overridden by the user if needed)
     - `cmake/deps/base/openAL.cmake`: for dependency shared by all archs
     - `cmake/deps/base/switch/libnx.cmake`: for dependencies restricted to a specific arch
@@ -408,6 +378,10 @@ This repo would provide two important parts
     - `cmake/modules/switch/FindGLES.cmake`
     - `cmake/modules/android/FindGLES.cmake`
     - Possibly unified `cmake/modules/FindGLES.cmake` module for multiple platforms if the implementation is compatible ?
+  - CMake adaptive layers for base dependencies not compatible with CMake
+    - `cmake/adapters/freetype`: folder for the adaptive layer of `freetype`
+      - `cmake/adapters/freetype/adapter.cmake`: the adapter script itself
+      - `cmake/adapters/freetype/patches/`: folder containing the patches, if needed
 
 > [!IMPORTANT]
 > It is important to respect a different layout for dependencies coming from the
@@ -461,17 +435,17 @@ endif()
 `cmake/deps/Bar.cmake`
 ```cmake
 if (ANDROID)
-  DeclareDefaultNativeDependency(Bar
+  declare_default_native_dependency(Bar
     MODE "sysroot"
   )
 elif(SWITCH)
-  DeclareDefaultNativeDependency(Bar
+  declare_default_native_dependency(Bar
     MODE "source"
     SOURCE_URL "https://pouet/bar.git"
     SOURCE_TAG 0f90309409409530945054903
   )
 else()
-  DeclareDefaultNativeDependency(Bar
+  declare_default_native_dependency(Bar
     MODE "tarball"
     TARBALL_URL "https://pouet/bar.tgz"
     TARBALL_HASH "ABCD"
@@ -521,7 +495,14 @@ users does not have to dig through the build system files.
 > [!NOTE]
 > TODO: explain the main repo simple skeleton
 
+## Targets to be defined
+
+> [!NOTE]
+> TODO: explicitely list the target aliases and name to be added to each owned repo: LiteCGSS, LiteRGSS...
+
 ## P1 Relocatable install configuration
 
 > [!NOTE]
 > TODO: how to configure relocatable installs for all owned projects and how to make sure base dependencies correctly configures their install as well
+
+
